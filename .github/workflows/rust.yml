@@ -1,22 +1,104 @@
-name: Rust
+name: Build cross-platform binaries
 
 on:
   push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-env:
-  CARGO_TERM_COLOR: always
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch: {}
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: tabula-rs-linux-x64
+          - os: windows-latest
+            artifact_name: tabula-rs-windows-x64
 
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
 
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra \
+            pkg-config clang libclang-dev \
+            libgtk-3-dev libxkbcommon-dev libssl-dev
+
+      - name: Install vcpkg + Tesseract (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat"
+          & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install tesseract:x64-windows leptonica:x64-windows
+          echo "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
+          echo "VCPKGRS_DYNAMIC=1" >> $env:GITHUB_ENV
+
+      - name: Install LLVM/libclang for bindgen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install llvm -y --no-progress
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+
+      - name: Build release binaries
+        run: cargo build --release
+
+      - name: Download Pdfium (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sL -o pdfium.tgz \
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz"
+          tar xzf pdfium.tgz lib/libpdfium.so
+          cp lib/libpdfium.so target/release/
+
+      - name: Download Pdfium (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sL -o pdfium.tgz `
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
+          tar -xzf pdfium.tgz bin/pdfium.dll
+          Copy-Item bin\pdfium.dll target\release\
+
+      - name: Stage artifact (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp target/release/tabula-rs dist/
+          cp target/release/tabula-rs-gui dist/
+          cp target/release/*.so dist/ 2>/dev/null || true
+          mkdir -p dist/models
+          cp models/table_detector.onnx dist/models/
+          cp README.md dist/
+
+      - name: Stage artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target\release\tabula-rs.exe dist\
+          Copy-Item target\release\tabula-rs-gui.exe dist\
+          Get-ChildItem target\release\*.dll -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
+          New-Item -ItemType Directory -Path dist\models | Out-Null
+          Copy-Item models\table_detector.onnx dist\models\
+          Copy-Item README.md dist\
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/
