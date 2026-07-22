@@ -1,0 +1,35 @@
+[package]
+name = "tabula-rs"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+name = "tabula_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tabula-rs"
+path = "src/bin/cli.rs"
+
+[[bin]]
+name = "tabula-rs-gui"
+path = "src/bin/gui.rs"
+
+[dependencies]
+anyhow = "1.0"               # Clean error handling
+ort = { version = "2.0.0-rc.12", features = ["ndarray"] }         # ONNX Runtime bindings for Rust
+image = "0.25"               # Image loading, resizing, and cropping
+ndarray = "0.17"             # N-dimensional tensor manipulation
+pdfium-render = "0.8"        # High-speed PDF page rasterization
+tesseract = "0.15"           # OCR engine bindings
+csv = "1.3"                  # Serializing extracted data
+clap = { version = "4.4", features = ["derive"] } # CLI argument parsing
+
+# GUI-only dependencies (used by the tabula-rs-gui binary)
+# Pinned to 0.29 (not the newest 0.35) because 0.29 uses the classic,
+# well-established `App::update(&mut self, ctx, frame)` API. 0.35 reshaped
+# the trait into `logic`/`ui`, which is newer and less battle-tested;
+# feel free to bump these once you've verified the app builds and runs.
+eframe = "0.29"
+egui = "0.29"
+rfd = "0.15"                  # Native file/folder picker dialogs
