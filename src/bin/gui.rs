@@ -1,8 +1,14 @@
 use eframe::egui;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
-use tabula_rs::pipeline::{parse_page_ranges, run_extraction, ExtractionConfig, ProgressEvent};
+use tabula_rs::pipeline::parse_page_ranges;
+use tabula_rs::{run_extraction, ExtractionConfig, ProgressEvent};
+
+enum Message {
+    Progress(ProgressEvent),
+    Done(String),
+}
 
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
@@ -22,12 +28,11 @@ struct TabulaApp {
     output_dir: Option<PathBuf>,
     pages_input: String,
     lang: String,
-    model_path: String,
 
     log: Vec<String>,
     output_files: Vec<PathBuf>,
     running: bool,
-    progress_rx: Option<Receiver<ProgressEvent>>,
+    progress_rx: Option<Receiver<Message>>,
 }
 
 impl Default for TabulaApp {
@@ -37,7 +42,6 @@ impl Default for TabulaApp {
             output_dir: None,
             pages_input: String::new(),
             lang: "eng".to_string(),
-            model_path: "models/table_detector.onnx".to_string(),
             log: Vec::new(),
             output_files: Vec::new(),
             running: false,
@@ -56,90 +60,87 @@ impl TabulaApp {
             return;
         };
         let Some(output_dir) = self.output_dir.clone() else {
-            self.log.push("Please choose an output folder first.".into());
+            self.log
+                .push("Please choose an output folder first.".into());
             return;
         };
 
-        let pages = match parse_page_ranges(&self.pages_input) {
-            Ok(p) => p,
-            Err(e) => {
-                self.log.push(format!("Invalid page list: {e}"));
-                return;
+        let pages = if self.pages_input.trim().is_empty() {
+            Vec::new()
+        } else {
+            match parse_page_ranges(&self.pages_input) {
+                Ok(pages) => pages,
+                Err(e) => {
+                    self.log.push(e.to_string());
+                    return;
+                }
             }
         };
 
         let cfg = ExtractionConfig {
-            pdf_path: pdf_path.to_string_lossy().to_string(),
-            output_dir,
             pages,
-            lang: self.lang.clone(),
-            model_path: self.model_path.clone(),
-            dpi: 300.0,
+            lang: self.lang.trim().to_string(),
+            ..ExtractionConfig::new(pdf_path, output_dir)
         };
 
-        let (tx, rx): (Sender<ProgressEvent>, Receiver<ProgressEvent>) = std::sync::mpsc::channel();
+        let (tx, rx): (Sender<Message>, Receiver<Message>) = std::sync::mpsc::channel();
         self.progress_rx = Some(rx);
         self.running = true;
 
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let send = |event: ProgressEvent| {
-                // If the receiver's gone (window closed), sending just fails silently.
-                let _ = tx.send(event);
+            // Sending only fails once the window is closed.
+            let send = |message| {
+                let _ = tx.send(message);
                 ctx.request_repaint();
             };
-
-            if let Err(e) = run_extraction(&cfg, send) {
-                let _ = tx_error(&tx, &e.to_string());
-                ctx.request_repaint();
-            }
+            let summary = match run_extraction(&cfg, |event| send(Message::Progress(event))) {
+                Ok(result) => format!("Done. {} table(s) extracted.", result.files.len()),
+                Err(e) => format!("Error: {e:#}"),
+            };
+            send(Message::Done(summary));
         });
-
-        fn tx_error(tx: &Sender<ProgressEvent>, msg: &str) -> Result<(), std::sync::mpsc::SendError<ProgressEvent>> {
-            tx.send(ProgressEvent::Log(format!("Error: {msg}")))?;
-            tx.send(ProgressEvent::Finished { files_written: 0 })
-        }
     }
 
     fn drain_progress(&mut self) {
-        let mut finished = false;
-
-        if let Some(rx) = &self.progress_rx {
-            for event in rx.try_iter() {
-                match event {
-                    ProgressEvent::Log(msg) => self.log.push(msg),
-                    ProgressEvent::PageStarted { page, total_pages } => {
-                        self.log.push(format!("--- Page {page} ({total_pages} requested) ---"))
-                    }
-                    ProgressEvent::TablesDetected { page, count } => {
-                        self.log.push(format!("Page {page}: found {count} table(s)"))
-                    }
-                    ProgressEvent::TableFound { .. } => {}
-                    ProgressEvent::TableExtracted { page, index, rows, cols } => self.log.push(
-                        format!("Page {page} table {index}: {rows}x{cols} grid extracted"),
-                    ),
-                    ProgressEvent::NoGridDetected { page, index } => self
-                        .log
-                        .push(format!("Page {page} table {index}: no grid lines detected, skipped")),
-                    ProgressEvent::FileWritten(path) => {
-                        self.log.push(format!("Saved -> {}", path.display()));
-                        self.output_files.push(path);
+        let Some(rx) = &self.progress_rx else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(Message::Progress(event)) => match event {
+                    ProgressEvent::PageDone {
+                        page,
+                        tables,
+                        used_ocr,
+                    } => {
+                        let how = if used_ocr { " (OCR)" } else { "" };
+                        self.log
+                            .push(format!("Page {page}: {tables} table(s){how}"));
                     }
                     ProgressEvent::PageFailed { page, error } => {
-                        self.log.push(format!("Page {page} failed: {error}"))
+                        self.log.push(format!("Page {page} failed: {error}"));
                     }
-                    ProgressEvent::Finished { files_written } => {
-                        self.log.push(format!("Done. {files_written} file(s) written."));
-                        finished = true;
+                    ProgressEvent::TableWritten {
+                        path, rows, cols, ..
+                    } => {
+                        self.log
+                            .push(format!("Saved {} ({rows}x{cols})", path.display()));
+                        self.output_files.push(path);
                     }
+                },
+                Ok(Message::Done(summary)) => {
+                    self.log.push(summary);
+                    break;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.log
+                        .push("Error: the extraction stopped unexpectedly.".into());
+                    break;
                 }
             }
         }
-
-        if finished {
-            self.running = false;
-            self.progress_rx = None;
-        }
+        self.running = false;
+        self.progress_rx = None;
     }
 }
 
@@ -188,16 +189,12 @@ impl eframe::App for TabulaApp {
 
                     ui.label("Pages:");
                     ui.text_edit_singleline(&mut self.pages_input);
-                    ui.label("e.g. 1,3-5,32");
+                    ui.label("e.g. 1,3-5,32 (empty: all)");
                     ui.end_row();
 
                     ui.label("OCR language:");
                     ui.text_edit_singleline(&mut self.lang);
                     ui.label("tesseract code, e.g. eng, fra");
-                    ui.end_row();
-
-                    ui.label("Model path:");
-                    ui.text_edit_singleline(&mut self.model_path);
                     ui.end_row();
                 });
 
