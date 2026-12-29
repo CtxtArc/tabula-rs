@@ -3,6 +3,7 @@ name = "tabula-rs"
 version = "0.3.0"
 edition = "2021"
 description = "Extract bordered tables from PDFs, digital or scanned, to CSV"
+license = "MIT"
 repository = "https://github.com/CtxtArc/tabula-rs"
 default-run = "tabula-rs"
 

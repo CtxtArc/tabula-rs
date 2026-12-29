@@ -76,3 +76,7 @@ cargo test
 | `src/text.rs` | Puts the PDF's characters into cells |
 | `src/ocr.rs`, `src/repair.rs` | Reads cells from images, corrects common mistakes |
 | `src/pipeline.rs` | Ties it together, joins pages, writes CSV |
+
+## License
+
+[MIT](LICENSE)
