@@ -24,7 +24,7 @@ tabula-rs -f scan.pdf -l fra                  # a scan in French
 | `--dpi` | Resolution used for OCR (default: 300) |
 | `--no-join` | One file per page, even for tables that span several |
 
-`tabula-rs-gui` offers the same with file pickers.
+`tabula-rs-gui` is the desktop app: drop a PDF on it, extract, and preview the tables. By default they are saved in a folder next to the PDF.
 
 If a PDF looks fine on screen but gives garbled text, its text layer is broken: use `--ocr always`.
 

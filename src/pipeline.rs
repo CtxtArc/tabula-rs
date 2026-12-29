@@ -60,6 +60,9 @@ impl ExtractionConfig {
 
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
+    Started {
+        pages: usize,
+    },
     PageDone {
         page: u16,
         tables: usize,
@@ -111,6 +114,8 @@ pub fn run_extraction(
     } else {
         cfg.pages.clone()
     };
+
+    on_progress(ProgressEvent::Started { pages: pages.len() });
 
     let mut reader = PageReader { cfg, ocr: None };
     let mut result = Extraction::default();

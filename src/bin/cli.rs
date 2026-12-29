@@ -56,7 +56,7 @@ fn main() -> Result<ExitCode> {
     };
 
     let result = run_extraction(&cfg, |event| match event {
-        ProgressEvent::PageDone { .. } => {}
+        ProgressEvent::Started { .. } | ProgressEvent::PageDone { .. } => {}
         ProgressEvent::PageFailed { page, error } => eprintln!("Page {page}: {error}"),
         ProgressEvent::TableWritten {
             path,
